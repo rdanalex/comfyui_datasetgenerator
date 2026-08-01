@@ -1,5 +1,4 @@
 import os
-import itertools
 import json
 
 import torch
@@ -149,17 +148,22 @@ class CharacterDatasetGenerator:
 
     # ------------------------------------------------------------------
     def _pick_shot_type(self, shot_list: list, rng: np.random.Generator) -> str:
-        # Distribution: 75% close-up / portrait / medium, 15% wide shot, 10% full-body
-        weights = []
-        for s in shot_list:
-            s_lower = s.lower()
+        # Distribution: 75% close-up / portrait / medium, 15% wide shot, 10% full-body.
+        # These are CATEGORY totals, so each item's weight is the category total
+        # divided by how many items fall in that category (not a flat per-item weight).
+        CATEGORY_TOTALS = {"close": 0.75, "full_body": 0.10, "other": 0.15}
+
+        def categorize(s_lower: str) -> str:
             if any(k in s_lower for k in ["extreme close-up", "close-up", "medium shot", "portrait"]):
-                weights.append(0.75)
+                return "close"
             elif "full-body" in s_lower or "head to toe" in s_lower:
-                weights.append(0.10)
-            else:
-                weights.append(0.15)
-        
+                return "full_body"
+            return "other"
+
+        cats = [categorize(s.lower()) for s in shot_list]
+        counts = {c: cats.count(c) for c in set(cats)}
+        weights = [CATEGORY_TOTALS[c] / counts[c] for c in cats]
+
         sum_w = sum(weights)
         probs = [w / sum_w for w in weights]
         return rng.choice(shot_list, p=probs)
@@ -177,8 +181,9 @@ class CharacterDatasetGenerator:
 
         categories = ["neutral", "smiling", "expressive"]
         if is_front_facing:
-            probs = [0.50, 0.30, 0.20]
+            probs = [DEFAULT_EXPRESSIONS[c]["weight"] for c in categories]
         else:
+            # Non-front-facing shots skip "expressive" entirely and lean neutral
             probs = [0.80, 0.20, 0.00]
 
         cat_name = rng.choice(categories, p=probs)
@@ -186,7 +191,8 @@ class CharacterDatasetGenerator:
 
     def _pick_pose(self, shot_type: str, pose_list: list, rng: np.random.Generator) -> str:
         # Dynamic Rule 3: Close-up / portrait shots filtered to face-compatible poses
-        if any(k in shot_type.lower() for k in ["extreme close-up", "close-up portrait"]):
+        # (kept consistent with the "close" category used in _pick_shot_type)
+        if any(k in shot_type.lower() for k in ["extreme close-up", "close-up", "portrait"]):
             compatible = [p for p in pose_list if any(k in p.lower() for k in ["standing", "relaxed", "looking", "facing", "casual"])]
             if compatible:
                 return rng.choice(compatible)
@@ -245,10 +251,20 @@ class CharacterDatasetGenerator:
         import comfy.sample
 
         active_model = model
+
+        # Where to write files if the user wants them kept permanently.
         output_dir = os.path.join(
             folder_paths.get_output_directory(), output_subfolder
         )
-        os.makedirs(output_dir, exist_ok=True)
+        # Where to write files for on-node preview only (ComfyUI cleans this up itself).
+        preview_dir = os.path.join(
+            folder_paths.get_temp_directory(), output_subfolder
+        )
+
+        if save_outputs:
+            os.makedirs(output_dir, exist_ok=True)
+        if preview_mode:
+            os.makedirs(preview_dir, exist_ok=True)
 
         combos = self._build_prompt_matrix(total_images, user_seed=seed, custom_prompts=prompt_config)
         metadata_entries = []
@@ -278,15 +294,6 @@ class CharacterDatasetGenerator:
             positive = [[pos_cond, {"pooled_output": pos_pooled}]]
 
             img_seed = seed + idx
-
-            sampler = comfy.samplers.KSampler(
-                active_model,
-                steps=steps,
-                device=model.load_device,
-                sampler=sampler_name,
-                scheduler=scheduler,
-                denoise=1.0,
-            )
 
             # Get latent channels dynamically (16 for FLUX/Lumina, 4 for SD1.5/SDXL)
             latent_channels = 4
@@ -322,18 +329,31 @@ class CharacterDatasetGenerator:
             angle_tag = combo[2].replace(" ", "_")[:12]
             fname = f"{idx:04d}_{shot_tag}_{pose_tag}_{angle_tag}.png"
 
-            if save_outputs:
-                fpath = os.path.join(output_dir, fname)
+            if save_outputs or preview_mode:
                 img_np = imgs[0].cpu().numpy()
                 img_np = (img_np * 255).clip(0, 255).astype(np.uint8)
                 pil_img = Image.fromarray(img_np)
-                pil_img.save(fpath)
 
-                # Record UI image preview entry (only valid file paths when saved)
+            if save_outputs:
+                fpath = os.path.join(output_dir, fname)
+                pil_img.save(fpath)
+                if preview_mode:
+                    # Already saved permanently - point the preview at that file
+                    # instead of writing it twice.
+                    ui_images.append({
+                        "filename": fname,
+                        "subfolder": output_subfolder,
+                        "type": "output",
+                    })
+            elif preview_mode:
+                # Preview-only: write to the temp dir so ComfyUI can show a
+                # thumbnail without anything being kept permanently on disk.
+                ppath = os.path.join(preview_dir, fname)
+                pil_img.save(ppath)
                 ui_images.append({
                     "filename": fname,
                     "subfolder": output_subfolder,
-                    "type": "output"
+                    "type": "temp",
                 })
 
             entry = {
@@ -386,7 +406,7 @@ class CharacterDatasetGenerator:
         out_image_batch = torch.cat(all_decoded_imgs, dim=0) if all_decoded_imgs else torch.zeros((1, 64, 64, 3))
 
         ret_dict = {
-            "ui": {"images": ui_images if preview_mode else []},
+            "ui": {"images": ui_images},  # already empty unless preview_mode is on
             "result": (report, out_image_batch),
         }
         return ret_dict
