@@ -116,6 +116,12 @@ class CharacterDatasetGenerator:
                                "e.g. '1girl, solo, long black hair, green eyes'",
                 }),
 
+                "negative_prompt": ("STRING", {
+                    "default": NEGATIVE_PROMPT,
+                    "multiline": True,
+                    "tooltip": "Negative prompt applied to all generated images.",
+                }),
+
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
                 "steps": ("INT", {"default": 8, "min": 4, "max": 12}),
                 "cfg": ("FLOAT", {"default": 1.2, "min": 1.0, "max": 2.0, "step": 0.1}),
@@ -133,6 +139,7 @@ class CharacterDatasetGenerator:
                 "total_images": ("INT", {"default": 100, "min": 1, "max": 500}),
                 "output_subfolder": ("STRING", {"default": "char_dataset"}),
                 "save_metadata_json": ("BOOLEAN", {"default": True}),
+                "save_outputs": ("BOOLEAN", {"default": False, "tooltip": "Save images and captions to disk. Off = preview only."}),
                 "preview_mode": ("BOOLEAN", {"default": True, "tooltip": "Show preview thumbnails on node"}),
             },
             "optional": {
@@ -228,10 +235,10 @@ class CharacterDatasetGenerator:
     # ------------------------------------------------------------------
     def generate_dataset(
         self, model, clip, vae,
-        trigger_word, character_desc,
+        trigger_word, character_desc, negative_prompt,
         seed, steps, cfg, width, height,
         sampler_name, scheduler, total_images,
-        output_subfolder, save_metadata_json, preview_mode=True,
+        output_subfolder, save_metadata_json, save_outputs=False, preview_mode=True,
         prompt_config=None,
     ):
         import comfy.samplers
@@ -250,11 +257,12 @@ class CharacterDatasetGenerator:
         report_lines = [
             f"Trigger word : {trigger_word}",
             f"Description  : {character_desc}",
+            f"Negative     : {negative_prompt}",
             f"Generating {total_images} images → {output_dir}\n",
         ]
 
-        # Encode negative once
-        neg_tokens = clip.tokenize(NEGATIVE_PROMPT)
+        # Use the node-level negative prompt (editable in UI), encode once
+        neg_tokens = clip.tokenize(negative_prompt)
         neg_cond, neg_pooled = clip.encode_from_tokens(neg_tokens, return_pooled=True)
         negative = [[neg_cond, {"pooled_output": neg_pooled}]]
 
@@ -308,30 +316,31 @@ class CharacterDatasetGenerator:
             imgs = vae.decode(sample_latent)
             all_decoded_imgs.append(imgs.cpu())
 
-            # Filename
+            # Filename (always computed for report, only written if save_outputs=True)
             shot_tag = combo[0].split()[0]
             pose_tag = combo[1].replace(" ", "_")[:20]
             angle_tag = combo[2].replace(" ", "_")[:12]
             fname = f"{idx:04d}_{shot_tag}_{pose_tag}_{angle_tag}.png"
-            fpath = os.path.join(output_dir, fname)
 
-            img_np = imgs[0].cpu().numpy()
-            img_np = (img_np * 255).clip(0, 255).astype(np.uint8)
-            pil_img = Image.fromarray(img_np)
-            pil_img.save(fpath)
+            if save_outputs:
+                fpath = os.path.join(output_dir, fname)
+                img_np = imgs[0].cpu().numpy()
+                img_np = (img_np * 255).clip(0, 255).astype(np.uint8)
+                pil_img = Image.fromarray(img_np)
+                pil_img.save(fpath)
 
-            # Record UI image preview entry
-            ui_images.append({
-                "filename": fname,
-                "subfolder": output_subfolder,
-                "type": "output"
-            })
+                # Record UI image preview entry (only valid file paths when saved)
+                ui_images.append({
+                    "filename": fname,
+                    "subfolder": output_subfolder,
+                    "type": "output"
+                })
 
             entry = {
                 "file": fname,
                 "prompt": prompt_text,
                 "trigger_word": trigger_word,
-                "negative": NEGATIVE_PROMPT,
+                "negative": negative_prompt,
                 "seed": img_seed,
                 "steps": steps,
                 "cfg": cfg,
@@ -347,21 +356,27 @@ class CharacterDatasetGenerator:
             report_lines.append(f"[{idx+1:3d}/{total_images}] {fname}")
             print(f"  [{idx+1}/{total_images}] {fname}")
 
-        # metadata.json
-        if save_metadata_json:
-            meta_path = os.path.join(output_dir, "metadata.json")
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(metadata_entries, f, indent=2, ensure_ascii=False)
-            report_lines.append(f"\nMetadata → {meta_path}")
+        # Save outputs only when save_outputs is enabled
+        if save_outputs:
+            # metadata.json
+            if save_metadata_json:
+                meta_path = os.path.join(output_dir, "metadata.json")
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    json.dump(metadata_entries, f, indent=2, ensure_ascii=False)
+                report_lines.append(f"\nMetadata → {meta_path}")
 
-        # Per-image .txt captions (kohya convention)
-        for entry in metadata_entries:
-            txt_path = os.path.join(
-                output_dir,
-                os.path.splitext(entry["file"])[0] + ".txt",
-            )
-            with open(txt_path, "w", encoding="utf-8") as f:
-                f.write(entry["prompt"])
+            # Per-image .txt captions (kohya convention)
+            for entry in metadata_entries:
+                txt_path = os.path.join(
+                    output_dir,
+                    os.path.splitext(entry["file"])[0] + ".txt",
+                )
+                with open(txt_path, "w", encoding="utf-8") as f:
+                    f.write(entry["prompt"])
+
+            report_lines.append(f"\nSaved {total_images} images + captions → {output_dir}")
+        else:
+            report_lines.append("\n[Preview only — save_outputs is OFF, nothing written to disk.]")
 
         report_lines.append("\nDone.")
         report = "\n".join(report_lines)
