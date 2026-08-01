@@ -8,10 +8,78 @@ from PIL import Image
 
 import folder_paths
 from .prompts import (
-    SHOT_TYPES, POSES, ANGLES,
-    EXPRESSION_CATEGORIES, OUTFITS, BACKGROUNDS, LIGHTING,
+    SHOT_TYPES as DEFAULT_SHOT_TYPES,
+    POSES as DEFAULT_POSES,
+    ANGLES as DEFAULT_ANGLES,
+    EXPRESSION_CATEGORIES as DEFAULT_EXPRESSIONS,
+    OUTFITS as DEFAULT_OUTFITS,
+    BACKGROUNDS as DEFAULT_BACKGROUNDS,
+    LIGHTING as DEFAULT_LIGHTING,
     QUALITY_SUFFIX, NEGATIVE_PROMPT,
 )
+
+
+class DatasetPromptConfig:
+    """
+    Custom node to configure prompt lists directly in the ComfyUI node UI.
+    """
+    CATEGORY = "dataset"
+    FUNCTION = "get_config"
+    RETURN_TYPES = ("DATASET_PROMPTS",)
+    RETURN_NAMES = ("prompt_config",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "Shot Types": ("STRING", {
+                    "default": "\n".join(DEFAULT_SHOT_TYPES),
+                    "multiline": True,
+                    "tooltip": "One shot type per line",
+                }),
+                "Poses": ("STRING", {
+                    "default": "\n".join(DEFAULT_POSES),
+                    "multiline": True,
+                    "tooltip": "One pose per line",
+                }),
+                "Camera Angles": ("STRING", {
+                    "default": "\n".join(DEFAULT_ANGLES),
+                    "multiline": True,
+                    "tooltip": "One camera angle per line",
+                }),
+                "Outfits": ("STRING", {
+                    "default": "\n".join(DEFAULT_OUTFITS),
+                    "multiline": True,
+                    "tooltip": "One outfit per line",
+                }),
+                "Backgrounds": ("STRING", {
+                    "default": "\n".join(DEFAULT_BACKGROUNDS),
+                    "multiline": True,
+                    "tooltip": "One background per line",
+                }),
+                "Lighting": ("STRING", {
+                    "default": "\n".join(DEFAULT_LIGHTING),
+                    "multiline": True,
+                    "tooltip": "One lighting setup per line",
+                }),
+            }
+        }
+
+    def get_config(self, **kwargs):
+        def parse_lines(text):
+            return [line.strip() for line in text.splitlines() if line.strip()]
+            
+        config = {
+            "SHOT_TYPES": parse_lines(kwargs.get("Shot Types", "")) or DEFAULT_SHOT_TYPES,
+            "POSES": parse_lines(kwargs.get("Poses", "")) or DEFAULT_POSES,
+            "ANGLES": parse_lines(kwargs.get("Camera Angles", "")) or DEFAULT_ANGLES,
+            "OUTFITS": parse_lines(kwargs.get("Outfits", "")) or DEFAULT_OUTFITS,
+            "BACKGROUNDS": parse_lines(kwargs.get("Backgrounds", "")) or DEFAULT_BACKGROUNDS,
+            "LIGHTING": parse_lines(kwargs.get("Lighting", "")) or DEFAULT_LIGHTING,
+        }
+        return (config,)
+
+
 
 
 
@@ -36,7 +104,6 @@ class CharacterDatasetGenerator:
                 "clip": ("CLIP",),
                 "vae": ("VAE",),
 
-                # ---- NEW: trigger word as a text input ----
                 "trigger_word": ("STRING", {
                     "default": "ohx_character",
                     "tooltip": "The activation token your z-image LoRA was trained with.",
@@ -66,50 +133,79 @@ class CharacterDatasetGenerator:
                 "total_images": ("INT", {"default": 100, "min": 1, "max": 500}),
                 "output_subfolder": ("STRING", {"default": "char_dataset"}),
                 "save_metadata_json": ("BOOLEAN", {"default": True}),
+                "preview_mode": ("BOOLEAN", {"default": True, "tooltip": "Show preview thumbnails on node"}),
             },
             "optional": {
-                "lora_stack": ("MODEL",),
+                "prompt_config": ("DATASET_PROMPTS",),
             },
         }
 
     # ------------------------------------------------------------------
-    def _pick_expression(self, angle: str, rng: np.random.Generator) -> str:
-        # If back is turned to camera, always use neutral
-        if "back turned" in angle:
-            return rng.choice(EXPRESSION_CATEGORIES["neutral"]["items"])
+    def _pick_shot_type(self, shot_list: list, rng: np.random.Generator) -> str:
+        # Distribution: 75% close-up / portrait / medium, 15% wide shot, 10% full-body
+        weights = []
+        for s in shot_list:
+            s_lower = s.lower()
+            if any(k in s_lower for k in ["extreme close-up", "close-up", "medium shot", "portrait"]):
+                weights.append(0.75)
+            elif "full-body" in s_lower or "head to toe" in s_lower:
+                weights.append(0.10)
+            else:
+                weights.append(0.15)
+        
+        sum_w = sum(weights)
+        probs = [w / sum_w for w in weights]
+        return rng.choice(shot_list, p=probs)
 
-        # Check if the face is clearly visible (front / slight angle / eye-level)
+    def _pick_expression(self, shot_type: str, angle: str, rng: np.random.Generator) -> str:
+        # Dynamic Rule 1: Back turned or wide/full-body shots skip subtle lip/facial expressions
+        is_distant = any(k in shot_type.lower() for k in ["wide", "full-body", "head to toe", "knees up"])
+        if "back turned" in angle.lower() or is_distant:
+            return "neutral expression"
+
+        # Dynamic Rule 2: Close-ups & portraits get rich expressions (50% neutral, 30% smiling, 20% expressive)
         is_front_facing = any(
             k in angle.lower() for k in ["front", "slight", "eye-level"]
         )
 
         categories = ["neutral", "smiling", "expressive"]
         if is_front_facing:
-            # Target weights: 50% neutral, 30% smiling, 20% expressive
             probs = [0.50, 0.30, 0.20]
         else:
-            # Side profile / top-down / low-angle: 80% neutral, 20% subtle smile
             probs = [0.80, 0.20, 0.00]
 
         cat_name = rng.choice(categories, p=probs)
-        return rng.choice(EXPRESSION_CATEGORIES[cat_name]["items"])
+        return rng.choice(DEFAULT_EXPRESSIONS[cat_name]["items"])
 
-    def _build_prompt_matrix(self, total: int):
-        combos_base = list(itertools.product(
-            SHOT_TYPES, POSES, ANGLES, OUTFITS, BACKGROUNDS, LIGHTING
-        ))
-        rng = np.random.default_rng(seed=12345)
-        indices = np.arange(len(combos_base))
-        rng.shuffle(indices)
+    def _pick_pose(self, shot_type: str, pose_list: list, rng: np.random.Generator) -> str:
+        # Dynamic Rule 3: Close-up / portrait shots filtered to face-compatible poses
+        if any(k in shot_type.lower() for k in ["extreme close-up", "close-up portrait"]):
+            compatible = [p for p in pose_list if any(k in p.lower() for k in ["standing", "relaxed", "looking", "facing", "casual"])]
+            if compatible:
+                return rng.choice(compatible)
+        return rng.choice(pose_list)
+
+    def _build_prompt_matrix(self, total: int, user_seed: int = 42, custom_prompts: dict = None):
+        rng = np.random.default_rng(seed=user_seed)
+
+        shot_list = custom_prompts.get("SHOT_TYPES", DEFAULT_SHOT_TYPES) if custom_prompts else DEFAULT_SHOT_TYPES
+        pose_list = custom_prompts.get("POSES", DEFAULT_POSES) if custom_prompts else DEFAULT_POSES
+        angle_list = custom_prompts.get("ANGLES", DEFAULT_ANGLES) if custom_prompts else DEFAULT_ANGLES
+        outfit_list = custom_prompts.get("OUTFITS", DEFAULT_OUTFITS) if custom_prompts else DEFAULT_OUTFITS
+        bg_list = custom_prompts.get("BACKGROUNDS", DEFAULT_BACKGROUNDS) if custom_prompts else DEFAULT_BACKGROUNDS
+        light_list = custom_prompts.get("LIGHTING", DEFAULT_LIGHTING) if custom_prompts else DEFAULT_LIGHTING
 
         selected = []
         for i in range(total):
-            shot, pose, angle, outfit, bg, light = combos_base[i % len(combos_base)]
-            expr = self._pick_expression(angle, rng)
-            # Tuple order: (shot, pose, angle, expr, outfit, bg, light)
+            shot = self._pick_shot_type(shot_list, rng)
+            pose = self._pick_pose(shot, pose_list, rng)
+            angle = str(rng.choice(angle_list))
+            expr = self._pick_expression(shot, angle, rng)
+            outfit = str(rng.choice(outfit_list))
+            bg = str(rng.choice(bg_list))
+            light = str(rng.choice(light_list))
             selected.append((shot, pose, angle, expr, outfit, bg, light))
         return selected
-
 
     def _assemble_prompt(self, trigger: str, desc: str, combo) -> str:
         shot, pose, angle, expr, outfit, bg, light = combo
@@ -129,27 +225,25 @@ class CharacterDatasetGenerator:
         parts = [p for p in parts if p]
         return ", ".join(parts)
 
-
     # ------------------------------------------------------------------
     def generate_dataset(
         self, model, clip, vae,
         trigger_word, character_desc,
         seed, steps, cfg, width, height,
         sampler_name, scheduler, total_images,
-        output_subfolder, save_metadata_json,
-        lora_stack=None,
+        output_subfolder, save_metadata_json, preview_mode=True,
+        prompt_config=None,
     ):
         import comfy.samplers
         import comfy.sample
 
-        active_model = lora_stack if lora_stack is not None else model
-
+        active_model = model
         output_dir = os.path.join(
             folder_paths.get_output_directory(), output_subfolder
         )
         os.makedirs(output_dir, exist_ok=True)
 
-        combos = self._build_prompt_matrix(total_images)
+        combos = self._build_prompt_matrix(total_images, user_seed=seed, custom_prompts=prompt_config)
         metadata_entries = []
         ui_images = []
         all_decoded_imgs = []
@@ -276,7 +370,8 @@ class CharacterDatasetGenerator:
         # Concatenate generated images into a single batch tensor for output
         out_image_batch = torch.cat(all_decoded_imgs, dim=0) if all_decoded_imgs else torch.zeros((1, 64, 64, 3))
 
-        return {
-            "ui": {"images": ui_images},
+        ret_dict = {
+            "ui": {"images": ui_images if preview_mode else []},
             "result": (report, out_image_batch),
         }
+        return ret_dict

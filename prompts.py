@@ -116,5 +116,5 @@ QUALITY_SUFFIX = (
 NEGATIVE_PROMPT = (
     "deformed, blurry, low quality, extra limbs, extra fingers, "
     "mutated hands, bad anatomy, watermark, text, signature, "
-    "cropped, out of frame, duplicate, morbid, mutilated"
+    "cropped, out of frame, duplicate, morbid, mutilated, nudity"
 )
