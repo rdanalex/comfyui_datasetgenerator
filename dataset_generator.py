@@ -1,3 +1,4 @@
+from xml.etree import ElementTree
 import os
 import json
 import re
@@ -125,23 +126,23 @@ class CharacterDatasetGenerator:
                 }),
 
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
-                "steps": ("INT", {"default": 8, "min": 4, "max": 12}),
-                "cfg": ("FLOAT", {"default": 1.2, "min": 1.0, "max": 2.0, "step": 0.1}),
+                "steps": ("INT", {"default": 8, "min": 4, "max": 50}),
+                "cfg": ("FLOAT", {"default": 1.2, "min": 0.1, "max": 5.0, "step": 0.1}),
                 "width": ("INT", {"default": 1024, "min": 512, "max": 2048, "step": 64}),
                 "height": ("INT", {"default": 1024, "min": 512, "max": 2048, "step": 64}),
                 "sampler_name": (
                     ["euler", "euler_ancestral", "dpmpp_sde", "dpmpp_sde_gpu", "dpmpp_2m", "dpmpp_2m_sde",
-                     "dpmpp_3m_sde", "ddim", "uni_pc"],
+                     "dpmpp_3m_sde", "ddim", "uni_pc", "res_2s"],
                     {"default": "dpmpp_sde_gpu"},
                 ),
                 "scheduler": (
-                    ["normal", "karras", "exponential", "sgm_uniform", "linear_quadratic", "simple"],
+                    ["normal", "karras", "exponential", "sgm_uniform", "linear_quadratic", "ddim_uniform", "simple", "beta", "kl_optimal" ],
                     {"default": "linear_quadratic"},
                 ),
                 "total_images": ("INT", {"default": 100, "min": 1, "max": 500}),
-                "output_subfolder": ("STRING", {"default": "char_dataset"}),
+                "output_subfolder": ("STRING", {"default": "my_dataset"}),
                 "save_metadata_json": ("BOOLEAN", {"default": True}),
-                "save_outputs": ("BOOLEAN", {"default": False, "tooltip": "Save images and captions to disk. Off = preview only."}),
+                "save_outputs": ("BOOLEAN", {"default": True, "tooltip": "Save images and captions to disk. Off = preview only."}),
                 "preview_mode": ("BOOLEAN", {"default": True, "tooltip": "Show preview thumbnails on node"}),
             },
             "optional": {
