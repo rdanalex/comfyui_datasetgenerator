@@ -1,5 +1,6 @@
 import os
 import json
+import re
 
 import torch
 import numpy as np
@@ -14,8 +15,10 @@ from .prompts import (
     OUTFITS as DEFAULT_OUTFITS,
     BACKGROUNDS as DEFAULT_BACKGROUNDS,
     LIGHTING as DEFAULT_LIGHTING,
-    QUALITY_SUFFIX, NEGATIVE_PROMPT,
+    QUALITY_SUFFIX, NEGATIVE_PROMPT, VARIABLE_POOLS,
 )
+
+WILDCARD_PATTERN = re.compile(r"\{([^{}]+)\}")
 
 
 class DatasetPromptConfig:
@@ -147,6 +150,45 @@ class CharacterDatasetGenerator:
         }
 
     # ------------------------------------------------------------------
+    def _resolve_wildcards(self, text: str, rng: np.random.Generator) -> str:
+        """
+        Resolves two kinds of {...} tokens in a prompt fragment:
+          - {optA|optB|optC}  -> picks one alternative at random, every time
+          - {name} / {name3}  -> looks up VARIABLE_POOLS[base_name] (name with
+                                  trailing digits stripped) and picks a random
+                                  value from it. The SAME token text (e.g. both
+                                  occurrences of "color1") reuses the same picked
+                                  value within this call; a DIFFERENT token
+                                  (e.g. "color2") is randomized independently.
+        Unknown variable names are left untouched (with a one-line console
+        warning) so a typo doesn't silently vanish or crash generation.
+        """
+        resolved_vars = {}
+
+        def _replace(m: "re.Match") -> str:
+            token = m.group(1).strip()
+
+            if "|" in token:
+                options = [o.strip() for o in token.split("|") if o.strip()]
+                return str(rng.choice(options)) if options else ""
+
+            if token in resolved_vars:
+                return resolved_vars[token]
+
+            base_name = token.rstrip("0123456789")
+            pool = VARIABLE_POOLS.get(base_name)
+            if pool:
+                value = str(rng.choice(pool))
+            else:
+                print(f"  [dataset_generator] Warning: unknown wildcard variable '{{{token}}}' "
+                      f"(no pool named '{base_name}' in VARIABLE_POOLS) — left as-is.")
+                value = m.group(0)
+
+            resolved_vars[token] = value
+            return value
+
+        return WILDCARD_PATTERN.sub(_replace, text)
+
     def _pick_shot_type(self, shot_list: list, rng: np.random.Generator) -> str:
         # Distribution: 75% close-up / portrait / medium, 15% wide shot, 10% full-body.
         # These are CATEGORY totals, so each item's weight is the category total
@@ -217,6 +259,19 @@ class CharacterDatasetGenerator:
             outfit = str(rng.choice(outfit_list))
             bg = str(rng.choice(bg_list))
             light = str(rng.choice(light_list))
+
+            # Resolve {a|b|c} alternations and {colorN}-style named variables.
+            # Each field is resolved independently so a {color1}/{color2} pair
+            # inside one field (e.g. outfit) is guaranteed to be picked
+            # independently, not forced to match.
+            shot = self._resolve_wildcards(shot, rng)
+            pose = self._resolve_wildcards(pose, rng)
+            angle = self._resolve_wildcards(angle, rng)
+            expr = self._resolve_wildcards(expr, rng)
+            outfit = self._resolve_wildcards(outfit, rng)
+            bg = self._resolve_wildcards(bg, rng)
+            light = self._resolve_wildcards(light, rng)
+
             selected.append((shot, pose, angle, expr, outfit, bg, light))
         return selected
 
