@@ -76,22 +76,29 @@ EXPRESSION_CATEGORIES = {
 
 
 OUTFITS = [
-    "wearing a casual t-shirt and jeans",
-    "wearing a cozy knit sweater",
-    "wearing a denim jacket over a shirt",
-    "wearing a casual hoodie and sweatpants",
-    "wearing a stylish leather jacket",
-    "wearing a simple tank top and casual trousers",
-    "wearing a button-up casual shirt",
-    "wearing a summer sundress",
-    "wearing a athletic sports top and leggings",
-    "wearing a trench coat",
-    # Wildcard syntax demo:
+    # Wildcard syntax:
     #   {a|b|c}   -> picks one option at random each time
     #   {color1}  -> random color from VARIABLE_POOLS["color"], independent
     #                per distinct number, but reused if the same {colorN}
     #                appears again later in this same line
-    "wearing a {color1} ribbed tank top paired with {color2} {shorts|denims|jeans|skirt}",
+    #
+    # Grouped into 3 templates by outfit structure so new pieces can be added
+    # to a single line instead of writing a full new entry each time.
+
+    # 1. Two-piece: top + bottom
+    "wearing a {color1} {off-shoulder top|long-sleeve top|ribbed tank top|deep V-neck top|"
+    "strapless top with cutout|sleeveless top|ribbed crop top|ribbed long-sleeve crop top|"
+    "deep ribbed sleeveless top|mesh crop top|crochet halter top|turtleneck sweater|"
+    "off-shoulder sweater|sports bra|casual hoodie} paired with {color2} "
+    "{shorts|denims|jeans|skirt|skirt with thigh-high slit|sweatpants|high-waisted leggings}",
+
+    # 2. Single-piece: dress / bikini
+    "wearing a {color1} {halter dress|spaghetti strap dress|summer sundress|"
+    "sleeveless dress with crisscross neckline|strapless dress with high slit and cutouts|bikini}",
+
+    # 3. Layered: outer layer + inner top + bottom
+    "wearing a {color1} {leather jacket|trench coat|unbuttoned button-up shirt} over a "
+    "{color2} {v-shape shirt|plain shirt|mesh top} paired with {color3} {jeans|leather skirt|denims}",
 ]
 
 # Named variable pools, referenced in any prompts.py list (or DatasetPromptConfig
@@ -111,19 +118,18 @@ BACKGROUNDS = [
     "plain white studio background",
     "plain grey studio background",
     "soft gradient studio backdrop",
-    "outdoor natural daylight",
-    "urban city street",
-    "indoor room with soft lighting",
-    "park with greenery",
     "minimalist interior",
+    "uncluttered outdoor background, clear sky",
+    "plain pastel studio backdrop",
+    "seamless paper backdrop",
+    "clean neutral wall background",
 ]
 
 LIGHTING = [
     "soft even studio lighting",
-    "dramatic side lighting",
-    "golden hour warm light",
-    "overcast diffused light",
-    "backlit rim lighting",
+    "high-key studio lighting",
+    "clean frontal lighting",
+    "bright even softbox lighting",
 ]
 
 QUALITY_SUFFIX = (
